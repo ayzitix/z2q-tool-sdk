@@ -88,7 +88,7 @@ describe('path policy', () => {
     }
   });
 
-  it('does not deny the .z2q tools root, which is what SECURITY.md warns about', async () => {
+  it('protects installed approvals and proposals against writes through workspace grants', async () => {
     const workspace = await tempDir('z1-policy-z2q-');
     await mkdir(join(workspace, '.z2q', 'tools', 'tool.other', '0.1.0'), { recursive: true });
     await writeFile(
@@ -104,6 +104,8 @@ describe('path policy', () => {
     // under "Tool Creator", where it says to keep the tools root elsewhere.
     const installed = '.z2q/tools/tool.other/0.1.0/approval.json';
     expect(assertReadable(installed, all, workspace)).toBe(installed);
+    expectCode(() => assertWritable(installed, ALL_READ, workspace), 'protected_path');
+    expectCode(() => assertWritable('.z2q/proposals/draft/tool.ts', ALL_READ, workspace), 'protected_path');
     expectCode(() => assertReadable('.z1/sessions/a.json', all, workspace), 'path_denied');
   });
 

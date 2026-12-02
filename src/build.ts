@@ -19,6 +19,8 @@ export interface BuildToolOptions {
    * build a fresh project before `npm install`; an unset map changes nothing.
    */
   aliases?: Record<string, string>;
+  /** Build these reviewed bytes with the SDK's own esbuild. */
+  sdkSource?: string;
 }
 
 export interface BuildToolResult {
@@ -26,6 +28,7 @@ export interface BuildToolResult {
   bundlePath: string;
   manifestPath: string;
   manifest: ToolManifest;
+  sha256: string;
 }
 
 export interface PackToolOptions {
@@ -65,6 +68,7 @@ interface PackageJson {
 export async function buildTool(options: BuildToolOptions): Promise<BuildToolResult> {
   const fs = await import('node:fs/promises');
   const path = await import('node:path');
+  const { createHash } = await import('node:crypto');
 
   if (typeof options !== 'object' || options === null || typeof options.entry !== 'string') {
     throw new TypeError('buildTool requires { entry: string }');
@@ -80,11 +84,18 @@ export async function buildTool(options: BuildToolOptions): Promise<BuildToolRes
   await fs.mkdir(outDir, { recursive: true });
   const bundlePath = path.join(outDir, 'index.js');
 
-  const esbuild = await loadEsbuild(path.dirname(entry));
+  const esbuild = await loadEsbuild(options.sdkSource === undefined ? path.dirname(entry) : undefined);
+  let outputs: import('esbuild').OutputFile[];
   try {
-    await esbuild.build({
-      entryPoints: [entry],
+    const result = await esbuild.build({
+      ...(options.sdkSource === undefined
+        ? { entryPoints: [entry] }
+        : {
+            stdin: { contents: options.sdkSource, loader: 'ts', resolveDir: path.dirname(entry), sourcefile: entry },
+            tsconfigRaw: {},
+          }),
       outfile: bundlePath,
+      write: false,
       bundle: true,
       format: 'esm',
       platform: 'node',
@@ -95,15 +106,18 @@ export async function buildTool(options: BuildToolOptions): Promise<BuildToolRes
       plugins: aliasPlugins(options.aliases),
       logLevel: 'silent',
     });
+    outputs = result.outputFiles;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`failed to bundle ${entry}: ${detail}`);
   }
 
-  const source = await fs.readFile(bundlePath, 'utf8');
-  const { manifest } = await readToolDefinition(source);
+  const bundle = outputs.find((output) => !output.path.endsWith('.map'));
+  if (bundle === undefined) throw new Error('esbuild did not produce a tool bundle');
+  const { manifest } = await readToolDefinition(bundle.text);
   assertManifest(manifest, bundlePath);
   const manifestPath = path.join(outDir, 'tool.json');
+  for (const output of outputs) await fs.writeFile(output.path, output.contents);
   await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
   return {
@@ -111,6 +125,7 @@ export async function buildTool(options: BuildToolOptions): Promise<BuildToolRes
     bundlePath,
     manifestPath,
     manifest,
+    sha256: createHash('sha256').update(bundle.contents).digest('hex'),
   };
 }
 
@@ -219,12 +234,12 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-async function loadEsbuild(fromDir: string): Promise<typeof import('esbuild')> {
+async function loadEsbuild(fromDir: string | undefined): Promise<typeof import('esbuild')> {
   const path = await import('node:path');
   const { createRequire } = await import('node:module');
   const { pathToFileURL } = await import('node:url');
 
-  const bases = [
+  const bases = fromDir === undefined ? [] : [
     path.join(fromDir, 'package.json'),
     path.join(process.cwd(), 'package.json'),
   ];

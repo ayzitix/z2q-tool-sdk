@@ -1,11 +1,13 @@
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { buildToolPrompt } from '../src/creator/prompt.js';
 import type { ToolCreatorModelRequest } from '../src/creator/flow.js';
 import {
   ToolCreatorError,
+  createAgentToolCreator,
   createToolCreator,
+  loadInstalledTool,
 } from '../src/index.js';
 import { cleanupTempDirs, tempDir } from './runtime-helpers.js';
 
@@ -335,6 +337,56 @@ describe('createToolCreator: install and defaults', () => {
 
     await creator.install(proposal);
     expect(await exists(join(workspace, '.z2q', 'tools', NAME, '0.1.0', 'approval.json'))).toBe(true);
+  });
+});
+
+describe('createAgentToolCreator', () => {
+  it('refuses to write a proposal through a linked storage directory', async ({ skip }) => {
+    const workspace = await tempDir('z2q-agent-linked-');
+    const external = await tempDir('z2q-agent-other-');
+    try {
+      await symlink(external, join(workspace, '.z2q'), process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      skip();
+      return;
+    }
+    const creator = createAgentToolCreator({ workspace, generate: async () => sourceFor() });
+    await expect(creator.propose(request())).rejects.toThrow('tool storage must use ordinary directories');
+    expect(await exists(join(external, 'proposals'))).toBe(false);
+  });
+
+  it('builds capability-bearing proposals without invoking the tool on user files', async () => {
+    const workspace = await tempDir('z2q-agent-grants-');
+    const source = sourceFor('throw new Error("samples must not run");')
+      .replace('capabilities: {},', 'capabilities: { fs: { read: ["*.txt"] } },');
+    const creator = createAgentToolCreator({ workspace, generate: async () => source });
+    const proposal = await creator.propose(request());
+    expect(proposal.smoke).toEqual({ ok: true, runs: [], skipped: 'capabilities' });
+    expect(await exists(join(workspace, '.z2q', 'tools'))).toBe(false);
+  });
+
+  it('runs grant-free samples and refuses edits to the bundle or manifest before installation', async () => {
+    const workspace = await tempDir('z2q-agent-binding-');
+    const toolsDir = join(workspace, 'tools');
+    const creator = createAgentToolCreator({ workspace, toolsDir, generate: async () => sourceFor() });
+    const proposal = await creator.propose(request());
+    expect(proposal.smoke.runs).toHaveLength(1);
+    const bundle = join(proposal.projectDir, 'dist', 'index.js');
+    const manifest = join(proposal.projectDir, 'dist', 'tool.json');
+    const originalBundle = await readFile(bundle, 'utf8');
+    const originalManifest = await readFile(manifest, 'utf8');
+    await writeFile(bundle, `${originalBundle}\n// changed\n`);
+    await expect(creator.install(proposal)).rejects.toThrow('sha_mismatch');
+    await writeFile(bundle, originalBundle);
+    await writeFile(manifest, JSON.stringify({ ...JSON.parse(originalManifest), description: 'Edited' }));
+    await expect(creator.install(proposal)).rejects.toThrow('manifest_mismatch');
+    expect(await exists(join(toolsDir, NAME))).toBe(false);
+    await writeFile(manifest, originalManifest);
+    const installed = await creator.install(proposal, { approvedBy: 'reviewer' });
+    expect(installed.sha256).toBe(proposal.sha256);
+    const loaded = await loadInstalledTool(toolsDir, NAME);
+    expect(loaded.manifest).toEqual(proposal.manifest);
+    expect(loaded.sha256).toBe(proposal.sha256);
   });
 });
 

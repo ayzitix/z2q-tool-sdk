@@ -490,6 +490,13 @@ workspace, so use a dedicated test directory. A caller signal aborts a pending
 model call; it cannot interrupt the synchronous QuickJS smoke test, and an abort
 during that step is reported when it returns.
 
+Interactive hosts can use `createAgentToolCreator({ workspace, generate })`
+with the same API. It builds reviewed source with the SDK's esbuild and
+dependencies, smoke-tests tools with no external grants, and reports
+`smoke.skipped: 'capabilities'` for other proposals. After interactive consent,
+the host passes the original proposal to `install()`, which checks the saved
+bundle and manifest against that proposal before copying the approved build.
+
 ## Manifest
 
 ```json

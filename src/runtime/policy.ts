@@ -42,7 +42,7 @@ const DENIED_SEGMENTS = new Set([
  * that is executing it. Reading stays allowed: inspecting a dependency does not
  * damage anything.
  */
-const PROTECTED_WRITE_SEGMENTS = new Set(['node_modules']);
+const PROTECTED_WRITE_SEGMENTS = new Set(['node_modules', '.z2q']);
 
 /**
  * Absolute directories owned by the runtime that is executing the tool: the CLI

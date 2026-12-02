@@ -388,8 +388,8 @@ The `approval.json` hash covers `dist/index.js`; the capabilities comparison
 covers `dist/tool.json`. Extra files are not copied. `--tools` defaults to
 `./.z2q/tools`, the same root `createToolCreator` installs into under its
 workspace, and `z1-tool installed` always prints the root it read. That root and
-`<workspace>/.z2q/proposals` are **not** on the sandbox deny list (`.z1` is, and
-`.z2q` is not), so a tool whose workspace is the project root and whose manifest
+`<workspace>/.z2q/proposals` are write-protected by the sandbox. A tool whose
+workspace is the project root and whose manifest
 grants a broad `fs.read` can read other tools' bundles, their `tool.json`, their
 `approval.json` and the generated proposal sources (measured:
 `tests/runtime-policy.spec.ts` reads an installed `approval.json` through a
@@ -461,6 +461,14 @@ never prints an abort and each measured row above is reproducible.
 - The `workspace` you pass is the smoke test's workspace, and the generated tool
   runs there with the capabilities it declares. Use a dedicated test directory,
   not your working tree.
+
+Z1's interactive path uses `createAgentToolCreator`. It builds the reviewed
+source with SDK dependencies and runs smoke samples only for proposals with no
+filesystem, process, network, or environment grants. The install operation
+checks the bundle hash and the complete manifest against the original proposal
+retained by the host. Files under `.z2q` are protected from sandboxed tool
+writes. Local processes with direct filesystem access can still edit workspace
+files, including unsigned approval records.
 
 ## Reporting
 

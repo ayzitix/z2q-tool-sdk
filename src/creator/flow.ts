@@ -1,4 +1,6 @@
 import type { Json, ToolManifest } from '../types.js';
+import { loadToolPackage } from '../runtime/package.js';
+import type { ToolPackage } from '../runtime/package.js';
 import { describeCapabilities } from './capabilities.js';
 import type { CapabilitySummary } from './capabilities.js';
 import { installTool } from './install.js';
@@ -122,8 +124,9 @@ export class ToolCreator {
   readonly #timeoutMs: number;
   readonly #toolsDir: string | undefined;
   readonly #now: () => number;
+  readonly #agentMode: boolean;
 
-  constructor(options: ToolCreatorOptions) {
+  constructor(options: ToolCreatorOptions, agentMode = false) {
     if (!isRecord(options)) {
       throw flowError('invalid_request', 'createToolCreator requires an options object');
     }
@@ -140,6 +143,7 @@ export class ToolCreator {
       throw flowError('invalid_request', 'now must be a function returning milliseconds');
     }
     this.#now = options.now ?? Date.now;
+    this.#agentMode = agentMode;
   }
 
   /**
@@ -232,17 +236,20 @@ export class ToolCreator {
       this.#proposalDir ?? path.join(workspace, '.z2q', 'proposals'),
     );
     const at = this.nowValue();
+    const suffix = this.#agentMode ? `-${(await import('node:crypto')).randomUUID()}` : '';
     const projectDir = path.join(
       proposalRoot,
-      `${resolved.name}-${attempts}-${Math.trunc(at)}`,
+      `${resolved.name}-${attempts}-${Math.trunc(at)}${suffix}`,
     );
 
     let project;
     try {
+      if (this.#agentMode) await assertUnlinkedStorage(workspace, proposalRoot);
       project = await createToolProject({
         dir: projectDir,
         request: resolved,
         source: finalSource,
+        sdkDependencies: this.#agentMode,
       });
     } catch (error) {
       if (
@@ -262,12 +269,16 @@ export class ToolCreator {
     }
     checkAbort(signal, 'after writing the project');
 
-    const bundle = path.join(project.dir, 'dist', 'index.js');
-    let sha256: string;
+    let built: ToolPackage;
     try {
-      sha256 = await sha256File(bundle);
+      built = await loadToolPackage(project.dir);
+      const { isDeepStrictEqual } = await import('node:util');
+      if (!isDeepStrictEqual(built.manifest, project.manifest)) {
+        throw new Error('the manifest changed after the build');
+      }
+      if (built.sha256 !== project.sha256) throw new Error('the bundle changed after the build');
     } catch (error) {
-      throw flowError('build_failed', `cannot hash dist/index.js: ${messageOf(error)}`, {
+      throw flowError('build_failed', `cannot verify the build: ${messageOf(error)}`, {
         cause: error,
       });
     }
@@ -275,10 +286,11 @@ export class ToolCreator {
 
     let smoke: SmokeTestResult;
     try {
-      smoke = await smokeTestTool(project.dir, {
-        workspace,
-        request: resolved,
-      });
+      const { fs, process, net, env } = built.manifest.capabilities;
+      const hasGrants = fs.read.length + fs.write.length + process.argv.length + net.hosts.length + env.read.length > 0;
+      smoke = this.#agentMode && hasGrants
+        ? { ok: true, runs: [], skipped: 'capabilities' }
+        : await smokeTestTool(project.dir, { workspace, request: resolved }, built);
     } catch (error) {
       throw flowError('build_failed', `smoke setup failed: ${messageOf(error)}`, {
         cause: error,
@@ -299,7 +311,7 @@ export class ToolCreator {
       source: finalSource,
       projectDir: project.dir,
       manifest: project.manifest,
-      sha256,
+      sha256: built.sha256,
       smoke,
       summary: describeCapabilities(project.manifest),
       attempts,
@@ -347,6 +359,9 @@ export class ToolCreator {
       this.#toolsDir ?? path.join(workspace, '.z2q', 'tools'),
     );
     const expectedSha = options.expectSha256 ?? proposal.sha256;
+    if (this.#agentMode) {
+      return await this.#installAgentBuild(proposal, workspace, toolsDir, options.approvedBy);
+    }
     const bundle = path.join(proposal.projectDir, 'dist', 'index.js');
 
     let currentSha: string;
@@ -373,6 +388,7 @@ export class ToolCreator {
         dir: proposal.projectDir,
         ...(options.approvedBy === undefined ? {} : { approvedBy: options.approvedBy }),
         expectSha256: expectedSha,
+        expectCapabilities: proposal.manifest.capabilities,
         now: this.#now,
       });
     } catch (error) {
@@ -386,6 +402,47 @@ export class ToolCreator {
         details: { code },
         cause: error,
       });
+    }
+  }
+
+  async #installAgentBuild(
+    proposal: ToolProposal,
+    workspace: string,
+    toolsDir: string,
+    approvedBy: string | undefined,
+  ): Promise<InstalledTool> {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const { isDeepStrictEqual } = await import('node:util');
+    let staging: string | undefined;
+    try {
+      await assertUnlinkedStorage(workspace, toolsDir);
+      await assertUnlinkedStorage(workspace, proposal.projectDir);
+      const built = await loadToolPackage(proposal.projectDir);
+      if (built.sha256 !== proposal.sha256) {
+        throw new Error('sha_mismatch: the proposal bundle changed; create a fresh proposal');
+      }
+      if (!isDeepStrictEqual(built.manifest, proposal.manifest)) {
+        throw new Error('manifest_mismatch: the proposal manifest changed; create a fresh proposal');
+      }
+      staging = await fs.mkdtemp(path.join(tmpdir(), 'z2q-approved-'));
+      const dist = path.join(staging, 'dist');
+      await fs.mkdir(dist);
+      await fs.writeFile(path.join(dist, 'index.js'), built.source);
+      await fs.writeFile(path.join(dist, 'tool.json'), JSON.stringify(built.manifest));
+      return await installTool({
+        toolsDir,
+        dir: staging,
+        expectSha256: proposal.sha256,
+        expectCapabilities: proposal.manifest.capabilities,
+        ...(approvedBy === undefined ? {} : { approvedBy }),
+        now: this.#now,
+      });
+    } catch (cause) {
+      throw flowError('install_failed', messageOf(cause), { cause });
+    } finally {
+      if (staging !== undefined) await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
@@ -469,6 +526,34 @@ export class ToolCreator {
 /** Create the host glue. Nothing is written until `propose` or `install` is called. */
 export function createToolCreator(options: ToolCreatorOptions): ToolCreator {
   return new ToolCreator(options);
+}
+
+/** Build agent proposals with host dependencies and avoid grant-bearing smoke calls. */
+export function createAgentToolCreator(options: ToolCreatorOptions): ToolCreator {
+  return new ToolCreator(options, true);
+}
+
+/** Check each workspace-owned ancestor before writing or reading an agent proposal. */
+async function assertUnlinkedStorage(workspace: string, target: string): Promise<void> {
+  const { lstat } = await import('node:fs/promises');
+  const path = await import('node:path');
+  const relative = path.relative(workspace, target);
+  // A host may opt into an external storage root through ToolCreatorOptions.
+  if (relative === '' || path.isAbsolute(relative)) return;
+  const segments = relative.split(path.sep);
+  if (segments[0] === '..') return;
+  let current = workspace;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    const info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (info === undefined) return;
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw new Error(`tool storage must use ordinary directories: ${current}`);
+    }
+  }
 }
 
 function repairUser(user: string, issues: readonly ToolSourceIssue[]): string {

@@ -15,6 +15,8 @@ export interface ToolProjectOptions {
   request: ToolRequest;
   source: string;
   cwd?: string;
+  /** Resolve build dependencies from the SDK for an agent-generated project. */
+  sdkDependencies?: boolean;
 }
 
 export interface ToolProjectResult {
@@ -22,6 +24,7 @@ export interface ToolProjectResult {
   entry: string;
   report: ToolSourceReport;
   manifest: ToolManifest;
+  sha256: string;
 }
 
 /** What `scaffoldToolProject` wrote. No build, no import, no execution. */
@@ -121,7 +124,7 @@ export async function createToolProject(
 
   let built;
   try {
-    built = await buildToolProject(dir);
+    built = await buildToolProject(dir, options.sdkDependencies === true ? options.source : undefined);
   } catch (error) {
     throw new ToolCreatorError('build_failed', buildMessage(error), { cause: error });
   }
@@ -159,6 +162,7 @@ export async function createToolProject(
     entry: path.join(dir, 'tool.ts'),
     report,
     manifest: built.manifest,
+    sha256: built.sha256,
   };
 }
 

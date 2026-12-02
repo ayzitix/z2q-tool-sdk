@@ -1,5 +1,6 @@
 import { toPlainJson } from '../schema.js';
 import type { Json } from '../types.js';
+import type { ToolPackage } from '../runtime/package.js';
 import { ToolCreatorError } from './prompt.js';
 import type { ToolRequest } from './prompt.js';
 import { buildToolProject, formatSourceIssues, reviewToolSource } from './review.js';
@@ -36,6 +37,7 @@ export interface SmokeTestRun {
 export interface SmokeTestResult {
   ok: boolean;
   runs: SmokeTestRun[];
+  skipped?: 'capabilities';
 }
 
 /**
@@ -50,6 +52,7 @@ export interface SmokeTestResult {
 export async function smokeTestTool(
   dir: string,
   options: SmokeTestOptions,
+  built?: ToolPackage,
 ): Promise<SmokeTestResult> {
   const fs = await import('node:fs/promises');
   const path = await import('node:path');
@@ -77,7 +80,7 @@ export async function smokeTestTool(
   const root = path.resolve(dir);
   const entry = path.join(root, 'tool.ts');
   const entryInfo = await fs.stat(entry).catch(() => undefined);
-  if (entryInfo?.isFile() === true) {
+  if (built === undefined && entryInfo?.isFile() === true) {
     const source = await fs.readFile(entry, 'utf8');
     const report = reviewToolSource(source);
     if (!report.ok) {
@@ -92,7 +95,7 @@ export async function smokeTestTool(
     } catch (error) {
       throw new ToolCreatorError('build_failed', messageOf(error), { cause: error });
     }
-  } else if (!(await hasBuiltPackage(root))) {
+  } else if (built === undefined && !(await hasBuiltPackage(root))) {
     throw new ToolCreatorError(
       'missing_entry',
       `missing tool.ts in ${root}; nothing to build or load`,
@@ -107,7 +110,7 @@ export async function smokeTestTool(
   // sample really reaches the API instead of failing on a default. `env.inherit`
   // is on, so a declared name resolves from this host's environment; a name the
   // tool does not declare still never resolves.
-  const pkg = await loadToolPackage(root);
+  const pkg = built ?? await loadToolPackage(root);
   const runtime = await createToolRuntime({
     workspace: path.resolve(workspace),
     net: { hosts: [...pkg.manifest.capabilities.net.hosts] },
@@ -120,7 +123,7 @@ export async function smokeTestTool(
     const started = Date.now();
     try {
       const result = await runtime.run(
-        root,
+        pkg,
         input,
         timeoutMs === undefined ? {} : { timeoutMs },
       );

@@ -333,7 +333,7 @@ export function assessToolManifest(manifest: ToolManifest): ToolSourceReport {
  * first; the build itself reads the bundle inside QuickJS and never imports it
  * on the host.
  */
-export async function buildToolProject(dir: string): Promise<BuildToolResult> {
+export async function buildToolProject(dir: string, reviewedSource?: string): Promise<BuildToolResult> {
   const fs = await import('node:fs/promises');
   const path = await import('node:path');
   const root = path.resolve(dir);
@@ -342,8 +342,16 @@ export async function buildToolProject(dir: string): Promise<BuildToolResult> {
   if (info === undefined || !info.isFile()) {
     throw new ToolCreatorError('missing_entry', `missing tool.ts in ${root}`);
   }
-  const aliases = await fallbackAliases(root);
-  return buildTool({ entry, cwd: root, ...(aliases === undefined ? {} : { aliases }) });
+  const aliases = await fallbackAliases(root, reviewedSource !== undefined);
+  if (reviewedSource !== undefined && aliases === undefined) {
+    throw new ToolCreatorError('build_failed', 'the SDK dependencies could not be resolved');
+  }
+  return buildTool({
+    entry,
+    cwd: root,
+    ...(reviewedSource === undefined ? {} : { sdkSource: reviewedSource }),
+    ...(aliases === undefined ? {} : { aliases }),
+  });
 }
 
 /** `code (line N): message` for an error or a CLI line. */
@@ -1486,7 +1494,7 @@ function buildFailedIssue(error: unknown): ToolSourceIssue {
  * creator fall back to the SDK installation, which is what lets a fresh project
  * build before `npm install` and keeps the tests offline.
  */
-async function fallbackAliases(root: string): Promise<Record<string, string> | undefined> {
+async function fallbackAliases(root: string, sdkDependencies: boolean): Promise<Record<string, string> | undefined> {
   const path = await import('node:path');
   const { createRequire } = await import('node:module');
   const requireFrom = createRequire(path.join(root, 'package.json'));
@@ -1498,8 +1506,8 @@ async function fallbackAliases(root: string): Promise<Record<string, string> | u
     }
   };
 
-  const localSdk = resolveFrom('z1-tool-sdk');
-  const localZod = resolveFrom('zod');
+  const localSdk = sdkDependencies ? undefined : resolveFrom('z1-tool-sdk');
+  const localZod = sdkDependencies ? undefined : resolveFrom('zod');
   if (localSdk !== undefined && localZod !== undefined) return undefined;
 
   const sdkRoot = await findSdkRoot();
