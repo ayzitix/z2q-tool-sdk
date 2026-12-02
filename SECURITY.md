@@ -396,6 +396,11 @@ grants a broad `fs.read` can read other tools' bundles, their `tool.json`, their
 `**/*` grant and is refused `.z1/sessions`). Keep the tools root outside any
 workspace a tool is granted when that matters.
 
+The uninstall API checks the workspace registry and version approval records
+before moving the installation out of the active tool directory. It checks the
+confirmed versions again after the move and removes only the installer-managed
+files. Linked directories and unexpected files cause a refusal.
+
 ## Known QuickJS issue: the teardown abort
 
 `quickjs-emscripten@0.32.0` (the pinned version) can make `runtime.dispose()`

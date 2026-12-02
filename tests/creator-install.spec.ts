@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { cp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { describeCapabilities } from '../src/creator/capabilities.js';
-import { installTool, listInstalledTools, loadInstalledTool } from '../src/creator/install.js';
+import { inspectToolInstallation, installTool, listInstalledTools, loadInstalledTool, uninstallTool } from '../src/creator/install.js';
 import { ToolCreatorError } from '../src/creator/prompt.js';
 import { createToolProject } from '../src/creator/project.js';
 import type { ToolManifest } from '../src/index.js';
@@ -92,6 +92,59 @@ interface ApprovalJson {
   installedAt: string;
   approvedBy?: string;
 }
+
+describe('workspace uninstall', () => {
+  it('removes every confirmed version and allows reinstalling the same version', async () => {
+    const workspace = await tempDir('z2q-uninstall-');
+    const toolsDir = join(workspace, '.z2q', 'tools');
+    await install(toolsDir);
+    const older = await inspectToolInstallation(workspace, NAME);
+    if (older === undefined) throw new Error('missing the first version');
+
+    const second = join(workspace, 'proposal');
+    const preset = { ...rawManifest({ name: NAME }), version: '0.2.0' };
+    await writeRawPackage(second, rawToolSource(preset, '({ ok: true })'), preset);
+    await installTool({ toolsDir, dir: second, allowPrebuilt: true });
+    await expect(uninstallTool(workspace, older)).rejects.toThrow('changed while awaiting confirmation');
+    const approved = await inspectToolInstallation(workspace, NAME);
+    if (approved === undefined) throw new Error('missing both installed versions');
+    expect(approved.versions.map(({ version }) => version)).toEqual(['0.1.0', '0.2.0']);
+
+    await uninstallTool(workspace, approved);
+
+    expect(await listInstalledTools(toolsDir)).toEqual([]);
+    expect(await readdir(toolsDir)).toEqual([]);
+    expect(await exists(join(second, 'dist', 'index.js'))).toBe(true);
+    expect((await install(toolsDir)).version).toBe('0.1.0');
+  });
+
+  it('preserves files that the installer does not manage', async () => {
+    const workspace = await tempDir('z2q-uninstall-extra-');
+    const installed = await install(join(workspace, '.z2q', 'tools'));
+    const approved = await inspectToolInstallation(workspace, NAME);
+    if (approved === undefined) throw new Error('missing installation');
+    const notes = join(installed.path, 'notes.txt');
+    await writeFile(notes, 'keep me');
+    await expect(uninstallTool(workspace, approved)).rejects.toThrow('unmanaged files');
+    expect(await readFile(notes, 'utf8')).toBe('keep me');
+    expect(await exists(join(installed.path, 'approval.json'))).toBe(true);
+  });
+
+  it('refuses a linked registry without touching its target', async ({ skip }) => {
+    const workspace = await tempDir('z2q-uninstall-link-');
+    const external = await tempDir('z2q-uninstall-external-');
+    const installed = await install(external);
+    await mkdir(join(workspace, '.z2q'));
+    try {
+      await symlink(external, join(workspace, '.z2q', 'tools'), process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      skip();
+      return;
+    }
+    await expect(inspectToolInstallation(workspace, NAME)).rejects.toThrow('unmanaged files or links');
+    expect(await exists(join(installed.path, 'approval.json'))).toBe(true);
+  });
+});
 
 describe('installTool', () => {
   it('writes <tools>/<name>/<version>/{dist/*,approval.json} and nothing else', async () => {

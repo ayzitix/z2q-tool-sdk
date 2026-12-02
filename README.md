@@ -290,6 +290,11 @@ examples, the default smoke-test input is `{}`. Pure tools can declare
 `new Date().toISOString()` for UTC or `Date.now()` for Unix milliseconds.
 Locale formatting through `Intl` is unavailable.
 
+Interactive hosts can preview an installed tool with
+`inspectToolInstallation(workspace, name)`. Pass that snapshot to
+`uninstallTool(workspace, installation)` after confirmation to remove its
+installed versions. The proposal directory can be used to reinstall the tool.
+
 ```
 request
   -> buildToolPrompt     plain text: system + user

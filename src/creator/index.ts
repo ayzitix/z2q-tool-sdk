@@ -31,8 +31,8 @@ export type {
 export { smokeTestTool } from './smoke.js';
 export type { SmokeTestOptions, SmokeTestResult, SmokeTestRun } from './smoke.js';
 
-export { installTool, listInstalledTools, loadInstalledTool } from './install.js';
-export type { ApprovalRecord, InstallToolOptions, InstalledTool } from './install.js';
+export { inspectToolInstallation, installTool, listInstalledTools, loadInstalledTool, uninstallTool } from './install.js';
+export type { ApprovalRecord, InstallToolOptions, InstalledTool, ToolInstallation } from './install.js';
 
 export { describeCapabilities } from './capabilities.js';
 export type { CapabilityRisk, CapabilitySummary } from './capabilities.js';

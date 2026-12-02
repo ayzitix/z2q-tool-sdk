@@ -35,6 +35,12 @@ export interface InstalledTool {
   approvedBy?: string;
 }
 
+export interface ToolInstallation {
+  readonly name: string;
+  readonly path: string;
+  readonly versions: readonly Pick<ApprovalRecord, 'version' | 'sha256' | 'installedAt'>[];
+}
+
 /** The plain-JSON record written next to every installed version. */
 export interface ApprovalRecord {
   schemaVersion: 1;
@@ -254,6 +260,123 @@ export async function listInstalledTools(toolsDir: string): Promise<InstalledToo
     if (left.name !== right.name) return left.name < right.name ? -1 : 1;
     return compareVersions(left.version, right.version);
   });
+}
+
+/** Read the managed files the user would remove from this workspace. */
+export async function inspectToolInstallation(
+  workspace: string,
+  name: string,
+): Promise<ToolInstallation | undefined> {
+  if (!isValidToolName(name)) throw new ToolCreatorError('invalid_name', 'invalid tool name');
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const root = await fs.realpath(path.resolve(requireString(workspace, 'workspace')));
+  let dir = root;
+  for (const segment of ['.z2q', 'tools', name]) {
+    dir = path.join(dir, segment);
+    const info = await statForRemoval(dir);
+    if (info === undefined) return undefined;
+    if (!info.isDirectory() || info.isSymbolicLink()) throw unmanagedInstallation(dir);
+  }
+  const versions = await inspectVersions(dir, name);
+  return versions.length === 0 ? undefined : { name, path: dir, versions };
+}
+
+/** Remove the installation that was shown to the user for confirmation. */
+export async function uninstallTool(workspace: string, approved: ToolInstallation): Promise<void> {
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const installed = await inspectToolInstallation(workspace, approved.name);
+  if (installed === undefined) {
+    throw new ToolCreatorError('not_installed', `${approved.name} is no longer installed`);
+  }
+  const expected = JSON.stringify(approved.versions);
+  if (installed.path !== approved.path || JSON.stringify(installed.versions) !== expected) {
+    throw new ToolCreatorError('invalid_approval', 'the installation changed while awaiting confirmation');
+  }
+
+  const staging = await fs.mkdtemp(path.join(path.dirname(installed.path), '.uninstall-'));
+  const detached = path.join(staging, installed.name);
+  try {
+    await fs.rename(installed.path, detached);
+    try {
+      if (JSON.stringify(await inspectVersions(detached, installed.name)) !== expected) {
+        throw new ToolCreatorError('invalid_approval', 'the installation changed while removing it');
+      }
+    } catch (error) {
+      await fs.rename(detached, installed.path).catch(() => {
+        throw new Error(`the changed installation could not be put back and is still at ${detached}`, { cause: error });
+      });
+      throw error;
+    }
+    try {
+      // Remove only known installer files. If anything else appeared, rmdir
+      // preserves it and the caller gets the location for recovery.
+      for (const { version } of installed.versions) {
+        const dir = path.join(detached, version);
+        const dist = path.join(dir, 'dist');
+        for (const entry of ['index.js', 'tool.json']) {
+          await fs.unlink(path.join(dist, entry)).catch(ignoreMissing);
+        }
+        await fs.rmdir(dist).catch(ignoreMissing);
+        await fs.unlink(path.join(dir, 'approval.json'));
+        await fs.rmdir(dir);
+      }
+      await fs.rmdir(detached);
+    } catch (error) {
+      throw new Error(`the tool was unregistered, but some files remain at ${detached}`, { cause: error });
+    }
+  } finally {
+    await fs.rmdir(staging).catch(() => undefined);
+  }
+}
+
+async function inspectVersions(dir: string, name: string): Promise<ToolInstallation['versions']> {
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  if (!(await statForRemoval(dir))?.isDirectory()) throw unmanagedInstallation(dir);
+  const versions: ToolInstallation['versions'][number][] = [];
+  for (const version of (await fs.readdir(dir)).sort()) {
+    const versionDir = path.join(dir, version);
+    if (!VERSION_PATTERN.test(version) || !(await statForRemoval(versionDir))?.isDirectory()) {
+      throw unmanagedInstallation(versionDir);
+    }
+    const files = await fs.readdir(versionDir);
+    if (files.some((entry) => entry !== 'approval.json' && entry !== 'dist')) {
+      throw unmanagedInstallation(versionDir);
+    }
+    const approval = path.join(versionDir, 'approval.json');
+    if (!(await statForRemoval(approval))?.isFile()) throw unmanagedInstallation(approval);
+    const record = await readApproval(versionDir);
+    if (record?.name !== name || record.version !== version) throw unmanagedInstallation(approval);
+
+    const dist = path.join(versionDir, 'dist');
+    if (files.includes('dist')) {
+      if (!(await statForRemoval(dist))?.isDirectory()) throw unmanagedInstallation(dist);
+      for (const entry of await fs.readdir(dist)) {
+        const file = path.join(dist, entry);
+        if ((entry !== 'index.js' && entry !== 'tool.json') || !(await statForRemoval(file))?.isFile()) {
+          throw unmanagedInstallation(file);
+        }
+      }
+    }
+    versions.push({ version, sha256: record.sha256, installedAt: record.installedAt });
+  }
+  return versions;
+}
+
+async function statForRemoval(path: string) {
+  const { lstat } = await import('node:fs/promises');
+  return await lstat(path).catch(ignoreMissing);
+}
+
+function ignoreMissing(error: unknown): undefined {
+  if (isNotFound(error)) return undefined;
+  throw error;
+}
+
+function unmanagedInstallation(path: string): ToolCreatorError {
+  return new ToolCreatorError('invalid_approval', `refusing to remove unmanaged files or links at ${path}`);
 }
 
 /**

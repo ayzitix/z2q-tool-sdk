@@ -149,8 +149,9 @@ external; the rest of `dist/` is plain `tsc` output.
 15. **Installed versions are immutable.** When `tool.ts` exists, `installTool`
     always rebuilds before installing; never sign a stale `dist/`. A dist-only
     directory needs `expectSha256` or `allowPrebuilt: true`.
-    `<toolsDir>/<name>/<version>` is reserved with a non-recursive `mkdir`; never
-    overwrite, rename or patch an existing version. `approval.json` records the
+    `<toolsDir>/<name>/<version>` is reserved with a non-recursive `mkdir`. An
+    installation leaves existing versions immutable. A separate confirmed
+    uninstall can remove managed artifacts. `approval.json` records the
     sha256 and the resolved capabilities, and `loadInstalledTool` rechecks both.
     The hash covers `dist/index.js`; the capabilities comparison covers
     `dist/tool.json`.
