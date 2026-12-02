@@ -391,6 +391,28 @@ describe('createAgentToolCreator', () => {
 });
 
 describe('createToolCreator: prompt contract', () => {
+  it('builds and runs the documented clock in QuickJS', async () => {
+    const workspace = await tempDir('z2q-flow-clock-example-');
+    const creator = createAgentToolCreator({
+      workspace,
+      async generate({ user }) {
+        const source = /## Worked example\n\n([\s\S]+?)\n\nWrite the complete tool\.ts/.exec(user)?.[1];
+        if (source === undefined) throw new Error('the authoring prompt is missing its worked example');
+        return source;
+      },
+    });
+
+    const proposal = await creator.propose({
+      name: 'tool.clock',
+      purpose: 'Return UTC time as ISO 8601 or Unix seconds.',
+      examples: [{ input: {} }, { input: { format: 'unix' } }],
+    });
+
+    expect(proposal.smoke.runs).toHaveLength(2);
+    expect(proposal.smoke.runs[0]?.value).toEqual({ iso: expect.stringMatching(/T\d{2}:\d{2}:\d{2}\.\d{3}Z$/) });
+    expect(proposal.smoke.runs[1]?.value).toEqual({ unix: expect.any(Number) });
+  });
+
   it('keeps attempt 1 deterministic and adds the repair note only from attempt 2', async () => {
     const workspace = await tempDir('z2q-flow-prompt-');
     const stubValue = stub([

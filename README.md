@@ -283,6 +283,13 @@ has no provider, no model client and no network client of its own; the runtime's
 `ctx.net.fetch` relay (see [Running tools](#running-tools)) is the package's only
 outbound path, and the prompts contain no vendor-specific syntax.
 
+The authoring prompt includes a runnable clock example. Use an argument object
+that matches the tool's `z.object` schema for every smoke test. When you omit
+examples, the default smoke-test input is `{}`. Pure tools can declare
+`capabilities: {}`. In QuickJS, read the current time inside `run` and use
+`new Date().toISOString()` for UTC or `Date.now()` for Unix milliseconds.
+Locale formatting through `Intl` is unavailable.
+
 ```
 request
   -> buildToolPrompt     plain text: system + user

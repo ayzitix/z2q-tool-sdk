@@ -71,24 +71,18 @@ const EXAMPLE_PROMPT_SOURCE = `import { defineTool } from 'z1-tool-sdk';
 import { z } from 'zod';
 
 export const tool = defineTool({
-  name: 'tool.count-lines',
+  name: 'tool.clock',
   version: '0.1.0',
-  description: 'Count the lines in workspace files that match a glob.',
+  description: 'Return the current UTC time as ISO 8601 or Unix seconds.',
   parameters: z.object({
-    glob: z.string().default('**/*').describe('Workspace-relative files to scan.'),
+    format: z.enum(['iso', 'unix']).default('iso').describe('Output format.'),
   }),
-  capabilities: {
-    fs: { read: ['**/*'] },
-    limits: { timeoutMs: 10000 },
-  },
-  run: async (ctx, args) => {
-    const files = await ctx.fs.glob(args.glob);
-    let lines = 0;
-    for (const path of files) {
-      const text = await ctx.fs.read(path);
-      lines += text === '' ? 0 : text.split('\\n').length;
-    }
-    return { files: files.length, lines };
+  capabilities: {},
+  run: async (_ctx, args) => {
+    const now = new Date();
+    return args.format === 'unix'
+      ? { unix: Math.floor(now.getTime() / 1000) }
+      : { iso: now.toISOString() };
   },
 });`;
 
@@ -110,12 +104,25 @@ export const tool = defineTool({
   },
 });
 
-- name: 3-64 characters, lowercase, matching ^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$.
+- name: use the exact requested name. It is 3-64 lowercase characters, matching ^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$.
 - version: strict semver, for example 0.1.0.
 - description: 20-500 characters, describing what the tool does.
-- parameters: a zod 4 object schema; it becomes draft-2020-12 JSON Schema.
-- capabilities: required even when empty. It is a declaration; the runtime decides what to grant.
-- run: async (ctx, args) => Promise<Json>; return plain JSON only.
+- parameters: a zod 4 object schema that can become JSON Schema. Use z.object({}) for a tool without arguments.
+- capabilities: a literal object. Use {} for pure calculations, formatting, or the current time.
+- run: async (ctx, args) => Promise<Json>. Return plain objects, arrays, strings, finite numbers, booleans, or null. Convert dates to strings or numbers before returning them.
+
+## Inputs and smoke tests
+
+Each listed example is a complete argument object passed to the schema, for example {"format":"iso"}.
+Every example must validate. If no examples are provided, use defaults or no parameters so {} works.
+Use the names and types from the examples and state output units explicitly when they matter.
+
+## QuickJS runtime
+
+Use standard JavaScript and the context methods below. Node and browser APIs are absent.
+For clocks, read new Date() or Date.now() inside run. Intl is unavailable. Use toISOString()
+for UTC or return explicit Unix units (Date.now() is milliseconds). Named time zones require
+rules that account for daylight saving time. Use fixed offsets for explicit fixed-offset requests.
 
 ## The context
 
@@ -155,17 +162,13 @@ env: { read: ['EXA_API_KEY'] } - exact environment variable names for ctx.env. N
   worker_threads, net, http, https, dns, tls, dgram, os, v8, Atomics, SharedArrayBuffer
   or WebAssembly. Strings and comments are not identifiers, but do not rely on that:
   use ctx for every host capability.
-- No Node builtins, no global fetch, no timers, no global state. Use ctx for the network
-
+- For HTTP calls use ctx.net.fetch and grant the exact host. Check the response status before
+  reading the body. For file reads or writes use the corresponding ctx.fs method and grant the needed paths.
 - A credential is read with ctx.env.NAME and its name is declared in env: { read }. If the value
-  is missing, the tool returns a plain result saying which variable is unset; it never looks for a
-  key file. The sandbox cannot read outside the workspace, so a ~/.config or ~/.ssh path is a
-  denial, not a fallback - .env is the file the person already uses.
-  and for secrets, and declare every host and name you use.
+  is missing, return a result naming the unset variable. Keep credentials out of results and logs.
+- Keep I/O in run and grant only what the code uses. Global fetch, URL, TextEncoder, and timers are unavailable.
 - Keep the whole file under 32 KiB.
-- Return JSON-serializable values. Beyond its arguments, the only inputs the tool may read
-  are the ctx.net hosts and ctx.env names it declares: a declared fetch or variable is
-  allowed to make a result vary, so do not claim determinism the grants contradict.`;
+- Before returning source, check the requested name, zod inputs, used grants and plain JSON return value.`;
 
 /**
  * Normalise a requested name. A valid name is returned unchanged; anything else
@@ -325,7 +328,7 @@ export function buildToolPrompt(request: ToolRequest): ToolPrompt {
 
   const examples = resolved.examples ?? [];
   if (examples.length === 0) {
-    lines.push('None supplied. Choose a sensible default input such as {}.');
+    lines.push('None supplied. The default smoke-test input is {}.');
   } else {
     examples.forEach((example, index) => {
       lines.push(`${index + 1}. input: ${JSON.stringify(example.input, null, 2)}`);
